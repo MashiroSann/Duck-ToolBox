@@ -1,0 +1,64 @@
+name: RKP device build
+
+# Builds only the arm64 backend for on-device RKP experiments. The full CI pipeline also
+# runs the WebUI, e2e and release jobs, which a firmware probe does not need.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - fix/rkp-device-keymint-shared-buffer
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_API_LEVEL: 26
+  TARGET: aarch64-linux-android
+  NDK_VERSION: r30
+  CARGO_TERM_COLOR: always
+
+jobs:
+  duckd:
+    name: Build duckd
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install SDK build-tools for the V1 AIDL bridge
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: 'build-tools;36.0.0'
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+          targets: ${{ env.TARGET }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Show formatting differences
+        continue-on-error: true
+        run: |
+          cargo fmt --all --check || (cargo fmt --all && git --no-pager diff)
+      - name: Build backend binary
+        env:
+          TOOLCHAIN: ${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin
+        run: |
+          export CC_aarch64_linux_android="${TOOLCHAIN}/${TARGET}${ANDROID_API_LEVEL}-clang"
+          export CXX_aarch64_linux_android="${TOOLCHAIN}/${TARGET}${ANDROID_API_LEVEL}-clang++"
+          export AR_aarch64_linux_android="${TOOLCHAIN}/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${CC_aarch64_linux_android}"
+          cargo build --locked --release --package duckd --target "${TARGET}"
+      - name: Upload backend binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: duckd-rkp-fix
+          path: target/${{ env.TARGET }}/release/duckd
+          if-no-files-found: error
