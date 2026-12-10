@@ -148,16 +148,14 @@ public final class RkpV1Bridge {
         return csr;
     }
 
-    /** Asks the TA for its own MacedPublicKey; interface 3 dropped the test-mode argument. */
+    /** Asks the TA for its own key pair. The method fills the MacedPublicKey it is handed and
+     *  returns the key blob, so neither argument list nor return can be guessed at. */
     private static byte[] ownMacedKey(Class<?> api, Object proxy) throws Exception {
-        Object response;
-        try {
-            response = api.getMethod("generateEcdsaP256KeyPair").invoke(proxy);
-        } catch (NoSuchMethodException legacy) {
-            response = api.getMethod("generateEcdsaP256KeyPair", boolean.class).invoke(proxy, false);
-        }
-        Object maced = response.getClass().getField("macedPublicKey").get(response);
-        return (byte[]) maced.getClass().getField("macedKey").get(maced);
+        Class<?> keyClass = Class.forName(PREFIX + "MacedPublicKey");
+        Object key = keyClass.getConstructor().newInstance();
+        api.getMethod("generateEcdsaP256KeyPair", boolean.class, keyClass)
+                .invoke(proxy, false, key);
+        return (byte[]) keyClass.getField("macedKey").get(key);
     }
 
     /** The method set this device's interface class actually exposes, so a missing symbol
