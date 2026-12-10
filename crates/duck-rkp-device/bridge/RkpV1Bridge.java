@@ -66,7 +66,7 @@ public final class RkpV1Bridge {
         int version = info.getClass().getField("versionNumber").getInt(info);
         // Hardware interface 3 dropped the EEK and takes the public keys directly, so the
         // MAced key material we already built is the only input that endpoint needs.
-        if (version >= 3) return requestV2(api, proxy, maced, challenge);
+        if (version >= 3) return requestV2(api, proxy, maced, challenge, version);
         byte[] eek;
         if (curve == 1) eek = p256;
         else if (curve == 2) eek = x25519;
@@ -106,19 +106,22 @@ public final class RkpV1Bridge {
     }
 
     /** Interface 3 builds the whole AuthenticatedRequest inside the TA, so nothing is
-     *  assembled here. The CSR travels in the first reply field and the two legacy
-     *  fields stay empty for the Rust side to recognise. */
-    private static byte[] requestV2(Class<?> api, Object proxy, byte[] maced, byte[] challenge)
-            throws Exception {
-        Class<?> keyClass = Class.forName(PREFIX + "MacedPublicKey");
-        Object key = keyClass.getConstructor().newInstance();
-        keyClass.getField("macedKey").set(key, maced);
-        Object keys = Array.newInstance(keyClass, 1);
-        Array.set(keys, 0, key);
-        byte[] csr = (byte[]) api.getMethod("generateCertificateRequestV2",
-                keys.getClass(), byte[].class).invoke(proxy, keys, challenge);
-        if (csr == null || csr.length == 0 || csr.length > LIMIT) {
-            return errorReply(3, 0, "invalid interface-3 CSR length");
+     *  assembled here. A rejection is re-run with a key this TA generated itself, which
+     *  tells a malformed MacedPublicKey apart from a TA that only signs its own keys. */
+    private static byte[] requestV2(Class<?> api, Object proxy, byte[] maced, byte[] challenge,
+            int version) throws Exception {
+        byte[] csr;
+        try {
+            csr = generateV2(api, proxy, maced, challenge);
+        } catch (Exception foreign) {
+            String own;
+            try {
+                own = generateV2(api, proxy, ownMacedKey(api, proxy), challenge).length + " byte CSR";
+            } catch (Exception failure) {
+                own = "rejected (" + describe(failure) + ")";
+            }
+            return errorReply(3, 0, "interface " + version + "; foreign key: "
+                    + describe(foreign) + "; TA-generated key: " + own);
         }
         java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
         try (DataOutputStream output = new DataOutputStream(buffer)) {
@@ -128,6 +131,40 @@ public final class RkpV1Bridge {
             writeBytes(output, new byte[0]);
         }
         return buffer.toByteArray();
+    }
+
+    private static byte[] generateV2(Class<?> api, Object proxy, byte[] maced, byte[] challenge)
+            throws Exception {
+        Class<?> keyClass = Class.forName(PREFIX + "MacedPublicKey");
+        Object key = keyClass.getConstructor().newInstance();
+        keyClass.getField("macedKey").set(key, maced);
+        Object keys = Array.newInstance(keyClass, 1);
+        Array.set(keys, 0, key);
+        byte[] csr = (byte[]) api.getMethod("generateCertificateRequestV2",
+                keys.getClass(), byte[].class).invoke(proxy, keys, challenge);
+        if (csr == null || csr.length == 0 || csr.length > LIMIT) {
+            throw new IOException("interface-3 CSR length " + (csr == null ? "null" : csr.length));
+        }
+        return csr;
+    }
+
+    /** Asks the TA for its own MacedPublicKey; interface 3 dropped the test-mode argument. */
+    private static byte[] ownMacedKey(Class<?> api, Object proxy) throws Exception {
+        Object response;
+        try {
+            response = api.getMethod("generateEcdsaP256KeyPair").invoke(proxy);
+        } catch (NoSuchMethodException legacy) {
+            response = api.getMethod("generateEcdsaP256KeyPair", boolean.class).invoke(proxy, false);
+        }
+        Object maced = response.getClass().getField("macedPublicKey").get(response);
+        return (byte[]) maced.getClass().getField("macedKey").get(maced);
+    }
+
+    private static String describe(Throwable failure) {
+        while (failure instanceof InvocationTargetException && failure.getCause() != null) {
+            failure = failure.getCause();
+        }
+        return failure.getClass().getName() + ": " + failure.getMessage();
     }
 
     private static byte[] errorReply(int status, int code, String message) throws IOException {
