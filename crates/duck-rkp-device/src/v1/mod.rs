@@ -79,6 +79,14 @@ pub(crate) fn assemble(
     public_key: &Value,
 ) -> Result<Vec<u8>> {
     protocol::validate_inputs(challenge, public_key)?;
+    // Hardware interface 3 builds the whole AuthenticatedRequest inside the TA and returns
+    // it alone; the DICE pair and the encrypted container are not part of that flow.
+    if response.device_info.is_empty() && response.protected_data.is_empty() {
+        if response.mac.len() < 16 || response.mac.len() > BUFFER_SIZE {
+            bail!("interface-3 CSR length is out of range");
+        }
+        return Ok(response.mac);
+    }
     if response.mac.len() != 32 {
         bail!("V1 keysToSign MAC must contain 32 bytes");
     }

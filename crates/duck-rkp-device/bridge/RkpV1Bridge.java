@@ -63,6 +63,10 @@ public final class RkpV1Bridge {
                 .getMethod("asInterface", binder).invoke(null, service);
         Object info = api.getMethod("getHardwareInfo").invoke(proxy);
         int curve = info.getClass().getField("supportedEekCurve").getInt(info);
+        int version = info.getClass().getField("versionNumber").getInt(info);
+        // Hardware interface 3 dropped the EEK and takes the public keys directly, so the
+        // MAced key material we already built is the only input that endpoint needs.
+        if (version >= 3) return requestV2(api, proxy, maced, challenge);
         byte[] eek;
         if (curve == 1) eek = p256;
         else if (curve == 2) eek = x25519;
@@ -97,6 +101,31 @@ public final class RkpV1Bridge {
             writeBytes(output, mac);
             writeBytes(output, deviceBytes);
             writeBytes(output, protectedBytes);
+        }
+        return buffer.toByteArray();
+    }
+
+    /** Interface 3 builds the whole AuthenticatedRequest inside the TA, so nothing is
+     *  assembled here. The CSR travels in the first reply field and the two legacy
+     *  fields stay empty for the Rust side to recognise. */
+    private static byte[] requestV2(Class<?> api, Object proxy, byte[] maced, byte[] challenge)
+            throws Exception {
+        Class<?> keyClass = Class.forName(PREFIX + "MacedPublicKey");
+        Object key = keyClass.getConstructor().newInstance();
+        keyClass.getField("macedKey").set(key, maced);
+        Object keys = Array.newInstance(keyClass, 1);
+        Array.set(keys, 0, key);
+        byte[] csr = (byte[]) api.getMethod("generateCertificateRequestV2",
+                keys.getClass(), byte[].class).invoke(proxy, keys, challenge);
+        if (csr == null || csr.length == 0 || csr.length > LIMIT) {
+            return errorReply(3, 0, "invalid interface-3 CSR length");
+        }
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        try (DataOutputStream output = new DataOutputStream(buffer)) {
+            output.writeInt(0);
+            writeBytes(output, csr);
+            writeBytes(output, new byte[0]);
+            writeBytes(output, new byte[0]);
         }
         return buffer.toByteArray();
     }
