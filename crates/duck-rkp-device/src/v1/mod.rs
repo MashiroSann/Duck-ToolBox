@@ -57,7 +57,9 @@ pub(crate) fn request(
     ]))?;
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&mac_key)?;
     mac.update(&structure);
-    let tag = mac.finalize().into_bytes().to_vec();
+    // The protected header advertises HMAC 256/64, whose tag is eight bytes. Firmware
+    // rejects a full-length tag as a malformed MacedPublicKey before it ever checks the MAC.
+    let tag = mac.finalize().into_bytes()[..8].to_vec();
     let maced_key = encode(&Value::Array(vec![
         bytes(protected),
         Value::Map(vec![]),
