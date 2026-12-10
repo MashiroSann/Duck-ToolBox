@@ -120,8 +120,8 @@ public final class RkpV1Bridge {
             } catch (Exception failure) {
                 own = "rejected (" + describe(failure) + ")";
             }
-            return errorReply(3, 0, "interface " + version + "; foreign key: "
-                    + describe(foreign) + "; TA-generated key: " + own);
+            return errorReply(3, 0, "interface " + version + "; methods " + methodList(api)
+                    + "; foreign key: " + describe(foreign) + "; TA-generated key: " + own);
         }
         java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
         try (DataOutputStream output = new DataOutputStream(buffer)) {
@@ -158,6 +158,23 @@ public final class RkpV1Bridge {
         }
         Object maced = response.getClass().getField("macedPublicKey").get(response);
         return (byte[]) maced.getClass().getField("macedKey").get(maced);
+    }
+
+    /** The method set this device's interface class actually exposes, so a missing symbol
+     *  is reported instead of guessed at. */
+    private static String methodList(Class<?> api) {
+        StringBuilder list = new StringBuilder();
+        for (java.lang.reflect.Method method : api.getMethods()) {
+            if (method.getDeclaringClass() == Object.class) continue;
+            list.append(method.getName()).append('(');
+            Class<?>[] parameters = method.getParameterTypes();
+            for (int index = 0; index < parameters.length; index++) {
+                if (index > 0) list.append(',');
+                list.append(parameters[index].getSimpleName());
+            }
+            list.append(") ");
+        }
+        return list.toString();
     }
 
     private static String describe(Throwable failure) {
